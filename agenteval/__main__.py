@@ -5,6 +5,8 @@ from pathlib import Path
 
 from .compare import compare, load_run
 from .compare import to_markdown as compare_markdown
+from .judge_check import check_judge, load_labelled
+from .judge_check import to_markdown as judge_markdown
 from .judge import ClaudeJudge, ModelJudge
 from .models import PROVIDERS, make_model
 from .report import save, summarize
@@ -49,7 +51,22 @@ def main() -> None:
     diff.add_argument("new", type=Path, help="folder of the later run")
     diff.add_argument("--fail-on-regression", action="store_true",
                       help="exit with status 1 if any task got worse, for use in CI")
+    jc = sub.add_parser("judge-check", help="score hand-labelled answers to see how far a judge can be trusted")
+    jc.add_argument("labelled", type=Path, help="for example tasks/judge_labelled.yaml")
+    jc.add_argument("--provider", default="claude", choices=PROVIDERS)
+    jc.add_argument("--model", default=None)
+    jc.add_argument("--base-url", default=None)
     args = parser.parse_args()
+
+    if args.command == "judge-check":
+        if args.provider != "claude" and not args.model:
+            parser.error("--model is required with this provider")
+        judge = make_judge(args.provider, args.model or "claude-opus-5-5", args.base_url)
+        report = check_judge(load_labelled(args.labelled), judge)
+        if report["scored"] == 0:
+            raise SystemExit(f"The judge gave no usable verdict. First problem: {report['rows'][0]['note']}\n{HELP[args.provider]}")
+        print(judge_markdown(report, judge.name))
+        return
 
     if args.command == "compare":
         base, new = load_run(args.base), load_run(args.new)

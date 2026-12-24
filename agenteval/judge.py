@@ -15,8 +15,10 @@ from .models import Model
 JUDGE_SYSTEM = """You are a strict evaluator. Score the answer only against the rubric, from 1 to 5.
 Do not reward length or confident tone. Penalise factual errors and missed rubric points."""
 
-JSON_ONLY = '\n\nReply with only a JSON object, like {"score": 3, "reasoning": "one or two sentences"}.'
-
+# No example score here on purpose: with {"score": 3, ...} as the example, small judges gave almost
+# every answer a 3 (measured with `agenteval judge-check`).
+JSON_ONLY = ('\n\nFirst decide which rubric level the answer matches. Then reply with only a JSON object with two keys: '
+             '"reasoning" (one or two sentences) and "score" (a whole number from 1 to 5).')
 
 class JudgeVerdict(BaseModel):
     score: int = Field(ge=1, le=5, description="1 (poor) to 5 (excellent) against the rubric")
@@ -41,11 +43,19 @@ class ClaudeJudge:
 
 
 def parse_verdict(text: str) -> JudgeVerdict:
-    """Read a verdict from a reply that may wrap the JSON in prose or a code fence."""
+    """Read a verdict from a reply that may wrap the JSON in prose or a code fence, or leave it unfinished."""
     match = re.search(r"\{.*\}", text, re.S)
-    if not match:
-        raise ValueError("no JSON object in the judge's reply")
-    return JudgeVerdict.model_validate(json.loads(match.group(0)))
+    if match:
+        try:
+            return JudgeVerdict.model_validate(json.loads(match.group(0)))
+        except json.JSONDecodeError:
+            pass
+    # Small models often drop the closing brace; the two fields can still be read safely.
+    score = re.search(r'"score"\s*:\s*"?(\d+)', text)
+    if not score:
+        raise ValueError("no score in the judge's reply")
+    reasoning = re.search(r'"reasoning"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    return JudgeVerdict(score=int(score.group(1)), reasoning=reasoning.group(1) if reasoning else "")
 
 
 class ModelJudge:

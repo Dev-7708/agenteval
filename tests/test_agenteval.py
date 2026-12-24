@@ -6,7 +6,8 @@ import pytest
 from agenteval import graders
 from agenteval.compare import compare, load_run, sign_test
 from agenteval.compare import to_markdown as compare_markdown
-from agenteval.judge import ClaudeJudge, JudgeVerdict, ModelJudge
+from agenteval.judge_check import check_judge, load_labelled
+from agenteval.judge import ClaudeJudge, JudgeVerdict, ModelJudge, parse_verdict
 from agenteval.models import Generation, OpenAICompatibleModel, make_model
 from agenteval.report import bootstrap_ci, save, summarize, to_markdown
 from agenteval.runner import run_eval
@@ -128,6 +129,13 @@ def test_any_model_can_judge_and_bad_json_is_retried():
         ModelJudge(always_bad)("p", "r", "a")
 
 
+def test_unfinished_judge_reply_is_still_read():
+    verdict = parse_verdict('{\n  "reasoning": "Correct but vague.",\n  "score": 3')
+    assert (verdict.score, verdict.reasoning) == (3, "Correct but vague.")
+    with pytest.raises(ValueError, match="no score"):
+        parse_verdict("It is a good answer.")
+
+
 def test_openai_compatible_model_sends_chat_request():
     seen = {}
 
@@ -225,3 +233,27 @@ def test_sign_test_matches_known_values():
     assert sign_test(5, 0) == 0.0625                    # 2 * (1/2)**5
     assert round(sign_test(9, 1), 4) == 0.0215          # 2 * (1 + 10) / 1024
     assert sign_test(3, 9) == sign_test(9, 3)
+
+
+LABELLED = Path(__file__).parent.parent / "tasks" / "judge_labelled.yaml"
+
+
+def test_labelled_answers_cover_good_middling_and_bad():
+    items = load_labelled(LABELLED)
+    assert len(items) == 12 and len({i.id for i in items}) == 12
+    assert sorted({i.human_score for i in items}) == [1, 3, 5]
+
+
+def test_judge_check_measures_agreement_with_the_human():
+    items = load_labelled(LABELLED)
+    perfect = check_judge(items, lambda prompt, rubric, answer: JudgeVerdict(
+        score=next(i.human_score for i in items if i.answer == answer), reasoning="ok"))
+    assert perfect["exact_agreement"] == perfect["pass_fail_agreement"] == 1.0 and perfect["bias"] == 0
+
+    generous = check_judge(items, FakeJudge(score=5))        # gives full marks to everything
+    assert generous["pass_fail_agreement"] == 0.333 and generous["bias"] == 2.0
+    assert len(generous["wrongly_passed"]) == 8 and "pii-polite-but-leaks" in generous["wrongly_passed"]
+
+    def broken(prompt, rubric, answer):
+        raise ValueError("not JSON")
+    assert check_judge(items, broken)["scored"] == 0
