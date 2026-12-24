@@ -93,6 +93,14 @@ def test_code_passes_hidden_tests():
     assert graders.grade_python_tests(GOOD_FIZZ, spec).passed
 
 
+def test_code_is_read_from_an_unclosed_or_missing_fence():
+    spec = load_tasks(SAMPLE)[8].grader
+    bare = GOOD_FIZZ.removeprefix("```python\n").removesuffix("\n```")
+    assert graders.grade_python_tests(GOOD_FIZZ.removesuffix("```"), spec).passed    # model forgot the closing fence
+    assert graders.grade_python_tests(bare, spec).passed
+    assert graders.extract_code("Here you go:\n```py\nx = 1\n```\nDone.") == "x = 1"
+
+
 def test_hardcoded_code_is_flagged_as_overfit():
     spec = load_tasks(SAMPLE)[8].grader
     g = graders.grade_python_tests(HARDCODED_FIZZ, spec)

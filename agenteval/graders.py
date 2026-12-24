@@ -64,8 +64,11 @@ def grade_max_words(answer: str, spec: dict[str, Any]) -> Grade:
 
 
 def extract_code(answer: str) -> str:
-    """Take the first ```python fenced block, or the whole answer if there is none."""
-    match = re.search(r"```(?:python|py)?\s*\n(.*?)```", answer, re.S)
+    """Take the first fenced code block, or the whole answer if there is none.
+
+    A block the model forgot to close still counts: the task grades the code, not the Markdown.
+    """
+    match = re.search(r"```(?:python|py)?[ \t]*\n(.*?)(?:```|\Z)", answer, re.S)
     return (match.group(1) if match else answer).strip()
 
 
