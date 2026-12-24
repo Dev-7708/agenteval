@@ -3,6 +3,8 @@ import argparse
 from datetime import datetime
 from pathlib import Path
 
+from .compare import compare, load_run
+from .compare import to_markdown as compare_markdown
 from .judge import ClaudeJudge, ModelJudge
 from .models import PROVIDERS, make_model
 from .report import save, summarize
@@ -42,7 +44,20 @@ def main() -> None:
     run.add_argument("--out", type=Path, default=None)
     check = sub.add_parser("check", help="validate a task file without calling any model")
     check.add_argument("tasks", type=Path)
+    diff = sub.add_parser("compare", help="compare two saved runs task by task")
+    diff.add_argument("base", type=Path, help="folder of the earlier run")
+    diff.add_argument("new", type=Path, help="folder of the later run")
+    diff.add_argument("--fail-on-regression", action="store_true",
+                      help="exit with status 1 if any task got worse, for use in CI")
     args = parser.parse_args()
+
+    if args.command == "compare":
+        base, new = load_run(args.base), load_run(args.new)
+        result = compare(base, new)
+        print(compare_markdown(result, base, new))
+        if args.fail_on_regression and result["regressed"]:
+            raise SystemExit(1)
+        return
 
     tasks = load_tasks(args.tasks)
     if args.command == "check":

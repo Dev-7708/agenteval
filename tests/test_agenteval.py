@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 from agenteval import graders
+from agenteval.compare import compare, load_run, sign_test
+from agenteval.compare import to_markdown as compare_markdown
 from agenteval.judge import ClaudeJudge, JudgeVerdict, ModelJudge
 from agenteval.models import Generation, OpenAICompatibleModel, make_model
 from agenteval.report import bootstrap_ci, save, summarize, to_markdown
@@ -204,3 +206,22 @@ def test_bootstrap_interval_is_repeatable_and_brackets_the_mean():
     low, high = bootstrap_ci(rates)
     assert (low, high) == bootstrap_ci(rates) and low < 8 / 12 < high and 0.3 < low and high <= 1.0
     assert bootstrap_ci([1.0, 1.0]) == (1.0, 1.0) and bootstrap_ci([]) == (0.0, 0.0)
+
+
+def test_compare_finds_regressions_and_improvements(tmp_path):
+    tasks = [task({"type": "exact", "expected": "yes"}, prompt=p, id=p) for p in ("a", "b", "c")]
+    for folder, answers in (("old", {"a": "yes", "b": "yes", "c": "no"}), ("new", {"a": "yes", "b": "no", "c": "yes"})):
+        results = run_eval(tasks, ScriptedModel(answers))
+        save(results, summarize(results), folder, tmp_path / folder)
+    base, new = load_run(tmp_path / "old"), load_run(tmp_path / "new" / "results.json")
+    diff = compare(base, new)
+    assert diff["regressed"] == ["b"] and diff["improved"] == ["c"] and diff["shared_tasks"] == 3
+    assert diff["base_pass_rate"] == diff["new_pass_rate"] == 0.667 and diff["p_value"] == 1.0
+    assert "| b | 100% | 0% |" in compare_markdown(diff, base, new)
+
+
+def test_sign_test_matches_known_values():
+    assert sign_test(0, 0) == 1.0 and sign_test(1, 1) == 1.0
+    assert sign_test(5, 0) == 0.0625                    # 2 * (1/2)**5
+    assert round(sign_test(9, 1), 4) == 0.0215          # 2 * (1 + 10) / 1024
+    assert sign_test(3, 9) == sign_test(9, 3)
