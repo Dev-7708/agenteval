@@ -36,6 +36,8 @@ def main() -> None:
                      help="Claude only")
     run.add_argument("--judge-provider", default=None, choices=PROVIDERS, help="default: same as --provider")
     run.add_argument("--judge-model", default=None, help="default: same as --model")
+    run.add_argument("--trials", type=int, default=1, help="run every task this many times to measure flakiness")
+    run.add_argument("--temperature", type=float, default=0.0, help="ollama and openai providers; raise it with --trials")
     run.add_argument("--workers", type=int, default=4)
     run.add_argument("--out", type=Path, default=None)
     check = sub.add_parser("check", help="validate a task file without calling any model")
@@ -51,20 +53,21 @@ def main() -> None:
         parser.error("--model is required with this provider, for example --model qwen2.5:1.5b")
     args.model = args.model or "claude-opus-5-5"
     try:
-        model = make_model(args.provider, args.model, args.effort, args.base_url)
+        model = make_model(args.provider, args.model, args.effort, args.base_url, args.temperature)
         judge = None
         if any(t.grader["type"] == "llm_judge" for t in tasks):
             judge = make_judge(args.judge_provider or args.provider, args.judge_model or args.model, args.base_url)
     except ValueError as exc:
         parser.error(str(exc))
-    results = run_eval(tasks, model, judge, workers=args.workers)
+    results = run_eval(tasks, model, judge, workers=args.workers, trials=args.trials)
     if results and all(r.error for r in results):
         raise SystemExit(f"Every task failed, so nothing was measured. First error: {results[0].error}\n{HELP[args.provider]}")
     summary = summarize(results)
     out = args.out or Path("results") / datetime.now().strftime("%Y%m%d-%H%M%S")
     report = save(results, summary, args.model, out)
-    print(f"Pass rate {summary['passed']}/{summary['tasks']} ({summary['pass_rate']:.0%}); report: {report}")
-
+    low, high = summary["pass_rate_ci95"]
+    print(f"Pass rate {summary['pass_rate']:.0%} (95% interval {low:.0%} to {high:.0%}) "
+          f"on {summary['tasks']} tasks x {summary['trials']} trial(s); report: {report}")
 
 if __name__ == "__main__":
     main()

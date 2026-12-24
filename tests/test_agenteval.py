@@ -6,7 +6,7 @@ import pytest
 from agenteval import graders
 from agenteval.judge import ClaudeJudge, JudgeVerdict, ModelJudge
 from agenteval.models import Generation, OpenAICompatibleModel, make_model
-from agenteval.report import save, summarize, to_markdown
+from agenteval.report import bootstrap_ci, save, summarize, to_markdown
 from agenteval.runner import run_eval
 from agenteval.tasks import Task, load_tasks
 
@@ -174,3 +174,33 @@ def test_markdown_lists_overfit_tasks():
     from agenteval.runner import Result
     r = Result("code", "coding", "python_tests", False, 0.0, "hidden", ["overfit"], "", 0, 0, 0.1)
     assert "Overfitting flagged" in to_markdown(summarize([r]), [r], "m")
+
+
+class SometimesRight:
+    """Right on every second call, to stand in for a model that is not consistent."""
+    name = "sometimes"
+
+    def __init__(self):
+        self.calls = 0
+
+    def generate(self, prompt, system=None):
+        self.calls += 1
+        return Generation(text="Canberra" if prompt == "steady" or self.calls % 2 else "Sydney")
+
+
+def test_trials_find_flaky_tasks(tmp_path):
+    tasks = [task({"type": "exact", "expected": "Canberra"}, prompt="steady", id="steady"),
+             task({"type": "exact", "expected": "Canberra"}, prompt="shaky", id="shaky")]
+    results = run_eval(tasks, SometimesRight(), workers=1, trials=4)
+    assert [(r.task_id, r.trial) for r in results[:5]] == [("steady", 1), ("steady", 2), ("steady", 3), ("steady", 4), ("shaky", 1)]
+    summary = summarize(results)
+    assert summary["tasks"] == 2 and summary["trials"] == 4 and summary["passed"] == 1
+    assert summary["pass_rate"] == 0.75 and summary["flaky"] == ["shaky"]
+    assert "| shaky | c | exact | FLAKY 2/4 |" in save(results, summary, "m", tmp_path).read_text()
+
+
+def test_bootstrap_interval_is_repeatable_and_brackets_the_mean():
+    rates = [1.0] * 8 + [0.0] * 4
+    low, high = bootstrap_ci(rates)
+    assert (low, high) == bootstrap_ci(rates) and low < 8 / 12 < high and 0.3 < low and high <= 1.0
+    assert bootstrap_ci([1.0, 1.0]) == (1.0, 1.0) and bootstrap_ci([]) == (0.0, 0.0)
