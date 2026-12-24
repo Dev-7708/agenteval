@@ -28,21 +28,21 @@ class Result:
         return asdict(self)
 
 
-def grade(task: Task, generation: Generation, judge_client=None, judge_model: str | None = None) -> Grade:
+def grade(task: Task, generation: Generation, judge=None) -> Grade:
     kind = task.grader["type"]
     if generation.stop_reason == "refusal":
         return Grade(0.0, False, "model refused")
     if kind == "llm_judge":
-        if judge_client is None:
+        if judge is None:
             raise ValueError(f"task {task.id} needs an LLM judge but none was configured")
-        return grade_llm_judge(generation.text, task.grader, task.prompt, judge_client, judge_model)
+        return grade_llm_judge(generation.text, task.grader, task.prompt, judge)
     return DETERMINISTIC[kind](generation.text, task.grader)
 
 
-def run_task(task: Task, model: Model, judge_client=None, judge_model=None) -> Result:
+def run_task(task: Task, model: Model, judge=None) -> Result:
     try:
         generation = model.generate(task.prompt, system=task.system)
-        g = grade(task, generation, judge_client, judge_model)
+        g = grade(task, generation, judge)
         return Result(task.id, task.category, task.grader["type"], g.passed, g.score, g.reason, g.flags,
                       generation.text, generation.input_tokens, generation.output_tokens, generation.latency_s)
     except Exception as exc:  # one broken task must not stop the whole evaluation
@@ -50,7 +50,6 @@ def run_task(task: Task, model: Model, judge_client=None, judge_model=None) -> R
                       error=f"{type(exc).__name__}: {exc}")
 
 
-def run_eval(tasks: list[Task], model: Model, judge_client=None, judge_model=None,
-             workers: int = 4) -> list[Result]:
+def run_eval(tasks: list[Task], model: Model, judge=None, workers: int = 4) -> list[Result]:
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(lambda t: run_task(t, model, judge_client, judge_model), tasks))
+        return list(pool.map(lambda t: run_task(t, model, judge), tasks))

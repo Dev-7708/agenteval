@@ -1,11 +1,26 @@
-"""python -m agenteval run tasks/sample.yaml [--model M] [--judge-model J] [--out results/run1]"""
+"""python -m agenteval run tasks/sample.yaml [--provider ollama --model qwen2.5:1.5b] [--out results/run1]"""
 import argparse
 from datetime import datetime
 from pathlib import Path
 
+from .judge import ClaudeJudge, ModelJudge
+from .models import PROVIDERS, make_model
 from .report import save, summarize
 from .runner import run_eval
 from .tasks import load_tasks
+
+HELP = {
+    "claude": "Check your Claude API credentials: run `ant auth login`, or set ANTHROPIC_API_KEY.",
+    "ollama": "Check that Ollama is running (`ollama serve`) and the model is downloaded (`ollama pull <model>`).",
+    "openai": "Check --base-url, --model and OPENAI_API_KEY.",
+}
+
+
+def make_judge(provider: str, model: str, base_url: str | None):
+    if provider == "claude":
+        import anthropic
+        return ClaudeJudge(anthropic.Anthropic(), model)
+    return ModelJudge(make_model(provider, model, base_url=base_url))
 
 
 def main() -> None:
@@ -13,9 +28,14 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run a task file against a model")
     run.add_argument("tasks", type=Path)
-    run.add_argument("--model", default="claude-opus-5-5")
-    run.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
-    run.add_argument("--judge-model", default="claude-opus-5-5")
+    run.add_argument("--provider", default="claude", choices=PROVIDERS,
+                     help="claude (API key), ollama (local and free) or openai (any compatible server)")
+    run.add_argument("--model", default=None, help="default: claude-opus-5-5 for claude")
+    run.add_argument("--base-url", default=None, help="server address for ollama or openai providers")
+    run.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"],
+                     help="Claude only")
+    run.add_argument("--judge-provider", default=None, choices=PROVIDERS, help="default: same as --provider")
+    run.add_argument("--judge-model", default=None, help="default: same as --model")
     run.add_argument("--workers", type=int, default=4)
     run.add_argument("--out", type=Path, default=None)
     check = sub.add_parser("check", help="validate a task file without calling any model")
@@ -27,14 +47,19 @@ def main() -> None:
         print(f"{len(tasks)} valid tasks in {args.tasks}")
         return
 
-    import anthropic
-    from .models import ClaudeModel
-    client = anthropic.Anthropic()
-    model = ClaudeModel(args.model, effort=args.effort, client=client)
-    needs_judge = any(t.grader["type"] == "llm_judge" for t in tasks)
-    results = run_eval(tasks, model, client if needs_judge else None, args.judge_model, workers=args.workers)
-    if results and all(r.error and "authentication" in r.error for r in results):
-        raise SystemExit("No Claude API credentials found. Run `ant auth login`, or set ANTHROPIC_API_KEY.")
+    if args.provider != "claude" and not args.model:
+        parser.error("--model is required with this provider, for example --model qwen2.5:1.5b")
+    args.model = args.model or "claude-opus-5-5"
+    try:
+        model = make_model(args.provider, args.model, args.effort, args.base_url)
+        judge = None
+        if any(t.grader["type"] == "llm_judge" for t in tasks):
+            judge = make_judge(args.judge_provider or args.provider, args.judge_model or args.model, args.base_url)
+    except ValueError as exc:
+        parser.error(str(exc))
+    results = run_eval(tasks, model, judge, workers=args.workers)
+    if results and all(r.error for r in results):
+        raise SystemExit(f"Every task failed, so nothing was measured. First error: {results[0].error}\n{HELP[args.provider]}")
     summary = summarize(results)
     out = args.out or Path("results") / datetime.now().strftime("%Y%m%d-%H%M%S")
     report = save(results, summary, args.model, out)

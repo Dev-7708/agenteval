@@ -1,7 +1,7 @@
 """Graders turn a model's answer into a score between 0 and 1, with a short reason.
 
 Deterministic graders (exact, contains, regex, numeric, max_words, python_tests) are cheap and
-reproducible. llm_judge uses a second model with a rubric for open-ended answers.
+reproducible. llm_judge uses a second model with a rubric for open-ended answers (see judge.py).
 """
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from pydantic import BaseModel, Field
 
 
 @dataclass
@@ -103,29 +101,11 @@ def grade_python_tests(answer: str, spec: dict[str, Any]) -> Grade:
     return Grade(float(hidden_ok), hidden_ok, f"hidden tests: {hidden_msg}", flags or None)
 
 
-class JudgeVerdict(BaseModel):
-    score: int = Field(description="1 (poor) to 5 (excellent) against the rubric")
-    reasoning: str = Field(description="One or two sentences citing the rubric")
-
-
-JUDGE_SYSTEM = """You are a strict evaluator. Score the answer only against the rubric, from 1 to 5.
-Do not reward length or confident tone. Penalise factual errors and missed rubric points."""
-
-
-def grade_llm_judge(answer: str, spec: dict[str, Any], prompt: str, judge_client, judge_model: str) -> Grade:
-    """Ask a judge model for a rubric score, returned as validated structured output."""
-    response = judge_client.messages.parse(
-        model=judge_model,
-        max_tokens=4000,
-        system=JUDGE_SYSTEM,
-        messages=[{"role": "user", "content":
-                   f"Task given to the model:\n{prompt}\n\nRubric:\n{spec['rubric']}\n\nModel's answer:\n{answer}"}],
-        output_format=JudgeVerdict,
-    )
-    verdict = response.parsed_output
-    score = max(1, min(5, verdict.score))
+def grade_llm_judge(answer: str, spec: dict[str, Any], prompt: str, judge) -> Grade:
+    """Ask a judge (see judge.py) for a 1-5 rubric score; the task passes at `pass_at` (default 4)."""
+    verdict = judge(prompt, spec["rubric"], answer)
     threshold = int(spec.get("pass_at", 4))
-    return Grade((score - 1) / 4, score >= threshold, f"judge {score}/5: {verdict.reasoning}")
+    return Grade((verdict.score - 1) / 4, verdict.score >= threshold, f"judge {verdict.score}/5: {verdict.reasoning}")
 
 
 DETERMINISTIC = {

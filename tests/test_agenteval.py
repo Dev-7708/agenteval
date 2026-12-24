@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 from agenteval import graders
-from agenteval.models import Generation
+from agenteval.judge import ClaudeJudge, JudgeVerdict, ModelJudge
+from agenteval.models import Generation, OpenAICompatibleModel, make_model
 from agenteval.report import save, summarize, to_markdown
 from agenteval.runner import run_eval
 from agenteval.tasks import Task, load_tasks
@@ -29,13 +30,15 @@ class ScriptedModel:
 
 
 class FakeJudge:
+    """Returns a fixed score, so judged tasks can be tested without a model."""
+    name = "fake-judge"
+
     def __init__(self, score):
         self.score, self.calls = score, []
-        self.messages = SimpleNamespace(parse=self._parse)
 
-    def _parse(self, **kwargs):
-        self.calls.append(kwargs)
-        return SimpleNamespace(parsed_output=graders.JudgeVerdict(score=self.score, reasoning="ok"))
+    def __call__(self, prompt, rubric, answer):
+        self.calls.append((prompt, rubric, answer))
+        return JudgeVerdict(score=self.score, reasoning="ok")
 
 
 def task(grader, prompt="p", category="c", id="t"):
@@ -99,12 +102,49 @@ def test_infinite_loop_times_out():
     assert not g.passed and "timed out" in g.reason
 
 
-def test_llm_judge_uses_structured_output_and_threshold():
+def test_llm_judge_scores_against_the_pass_mark():
     judge = FakeJudge(score=4)
-    g = graders.grade_llm_judge("answer", {"rubric": "r", "pass_at": 4}, "prompt", judge, "judge-model")
-    assert g.passed and g.score == 0.75
-    assert judge.calls[0]["output_format"] is graders.JudgeVerdict
-    assert not graders.grade_llm_judge("a", {"rubric": "r"}, "p", FakeJudge(score=3), "m").passed
+    g = graders.grade_llm_judge("answer", {"rubric": "r", "pass_at": 4}, "prompt", judge)
+    assert g.passed and g.score == 0.75 and judge.calls == [("prompt", "r", "answer")]
+    assert not graders.grade_llm_judge("a", {"rubric": "r"}, "p", FakeJudge(score=3)).passed
+
+
+def test_claude_judge_asks_for_structured_output():
+    calls = []
+    client = SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: calls.append(kw) or SimpleNamespace(
+        parsed_output=JudgeVerdict(score=5, reasoning="ok"))))
+    assert ClaudeJudge(client, "judge-model")("p", "r", "a").score == 5
+    assert calls[0]["output_format"] is JudgeVerdict and calls[0]["model"] == "judge-model"
+
+
+def test_any_model_can_judge_and_bad_json_is_retried():
+    replies = iter(["I think it is good.", 'Sure:\n```json\n{"score": 4, "reasoning": "covers the rubric"}\n```'])
+    model = SimpleNamespace(name="local", generate=lambda prompt, system=None: Generation(text=next(replies)))
+    assert ModelJudge(model)("p", "r", "a").score == 4
+    always_bad = SimpleNamespace(name="local", generate=lambda prompt, system=None: Generation(text='{"score": 9}'))
+    with pytest.raises(ValueError, match="valid verdict"):
+        ModelJudge(always_bad)("p", "r", "a")
+
+
+def test_openai_compatible_model_sends_chat_request():
+    seen = {}
+
+    def post(url, body, headers, timeout_s):
+        seen.update(url=url, body=body, headers=headers)
+        return {"choices": [{"message": {"content": "Canberra"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3}}
+
+    model = OpenAICompatibleModel("qwen2.5:1.5b", "http://localhost:11434/v1/", api_key="k", post=post)
+    g = model.generate("capital?", system="be brief")
+    assert (g.text, g.input_tokens, g.output_tokens) == ("Canberra", 12, 3)
+    assert seen["url"] == "http://localhost:11434/v1/chat/completions" and seen["headers"] == {"Authorization": "Bearer k"}
+    assert seen["body"]["messages"][0] == {"role": "system", "content": "be brief"} and seen["body"]["temperature"] == 0.0
+
+
+def test_make_model_picks_the_provider():
+    assert make_model("ollama", "m").url == "http://localhost:11434/v1/chat/completions"
+    with pytest.raises(ValueError, match="base-url"):
+        make_model("openai", "m")
 
 
 def test_runner_isolates_failures_and_report_summarizes(tmp_path):
