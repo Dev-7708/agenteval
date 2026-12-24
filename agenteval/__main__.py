@@ -11,7 +11,7 @@ from .judge import ClaudeJudge, ModelJudge
 from .models import PROVIDERS, make_model
 from .report import save, summarize
 from .runner import run_eval
-from .tasks import load_tasks
+from .tasks import load_tasks, verify_references
 
 HELP = {
     "claude": "Check your Claude API credentials: run `ant auth login`, or set ANTHROPIC_API_KEY.",
@@ -78,7 +78,11 @@ def main() -> None:
 
     tasks = load_tasks(args.tasks)
     if args.command == "check":
-        print(f"{len(tasks)} valid tasks in {args.tasks}")
+        checked, problems = verify_references(tasks)
+        print(f"{len(tasks)} valid tasks in {args.tasks}; "
+              f"{checked - len(problems)}/{checked} reference answers pass their own graders")
+        if problems:
+            raise SystemExit("\n".join(problems))
         return
 
     if args.provider != "claude" and not args.model:

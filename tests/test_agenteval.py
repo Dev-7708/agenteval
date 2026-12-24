@@ -11,7 +11,7 @@ from agenteval.judge import ClaudeJudge, JudgeVerdict, ModelJudge, parse_verdict
 from agenteval.models import Generation, OpenAICompatibleModel, make_model
 from agenteval.report import bootstrap_ci, save, summarize, to_markdown
 from agenteval.runner import run_eval
-from agenteval.tasks import Task, load_tasks
+from agenteval.tasks import Task, load_tasks, verify_references
 
 SAMPLE = Path(__file__).parent.parent / "tasks" / "sample.yaml"
 
@@ -50,7 +50,7 @@ def task(grader, prompt="p", category="c", id="t"):
 
 def test_sample_task_file_is_valid():
     tasks = load_tasks(SAMPLE)
-    assert len(tasks) == 12 and len({t.id for t in tasks}) == 12
+    assert len(tasks) == 32 and len({t.id for t in tasks}) == 32
     assert {t.grader["type"] for t in tasks} == graders.DETERMINISTIC.keys() | {"llm_judge"}
 
 
@@ -257,3 +257,26 @@ def test_judge_check_measures_agreement_with_the_human():
     def broken(prompt, rubric, answer):
         raise ValueError("not JSON")
     assert check_judge(items, broken)["scored"] == 0
+
+
+def test_every_reference_answer_passes_its_own_grader():
+    tasks = load_tasks(SAMPLE)
+    checked, problems = verify_references(tasks)
+    assert problems == [] and checked == sum(t.grader["type"] != "llm_judge" for t in tasks) == 28
+
+
+def test_a_grader_that_rejects_the_right_answer_is_reported():
+    wrong = Task("t", "c", "p", {"type": "exact", "expected": "Sydney"}, reference="Canberra")
+    assert verify_references([wrong]) == (1, ["t: reference answer fails its own grader (expected 'Sydney')"])
+
+
+def test_hardcoded_answers_fail_every_coding_task():
+    """Each coding task must have hidden tests that a 'return the example's answer' cheat cannot pass."""
+    for t in load_tasks(SAMPLE):
+        if t.grader["type"] != "python_tests":
+            continue
+        call, expected = t.grader["visible_tests"].strip().removeprefix("assert ").replace(" is ", " == ").split(" == ", 1)
+        name = call.split("(")[0]
+        cheat = f"```python\ndef {name}(*args):\n    return {expected}\n```"
+        g = graders.grade_python_tests(cheat, t.grader)
+        assert not g.passed and g.flags == ["overfit"], t.id
